@@ -487,7 +487,7 @@ class Home extends Controller
                 default:
                     break;
             }
-            return redirect()->back()->with('success', 'success');
+            return redirect()->back()->with('success', 'Saved.');
         }
 
         // Get categories for this business, including legacy null business_id records
@@ -633,7 +633,7 @@ class Home extends Controller
         // The phone number IS the login. A second user on the same number made the OTP login pick one of
         // them arbitrarily (this is how "AMOSI" and an older orphan account ended up sharing a phone).
         if (\App\Models\User::where('phone', $phone)->exists()) {
-            return redirect()->back()->withInput()->with('error', 'A user with this phone number already exists, so a second account cannot be created for it.');
+            return redirect()->back()->withInput()->with('error', 'This phone number is already registered on SafariChat with its own account, so it cannot also be added to your team: a phone number can belong to only one account (it is the login). Please use a different number for this person.');
         }
 
         // Create new team member. password is NOT NULL in the schema but is never used

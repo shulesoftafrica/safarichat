@@ -776,6 +776,7 @@ body:not(.dark-mode) .billing-card-header {
         </div><!--end col-->
     </div>
     <!-- end page title end breadcrumb -->
+    @include('partials.flash-messages')
     <div class="row">
         <div class="col-12">
             <div class="card">
@@ -1474,12 +1475,12 @@ body:not(.dark-mode) .billing-card-header {
                 <div class="modal-body">
                     <div class="form-group">
                         <label for="new_user_name" class="col-form-label">Full Name <span class="text-danger">*</span></label>
-                        <input type="text" id="new_user_name" name="name" class="form-control" placeholder="Enter full name" required="">
+                        <input type="text" id="new_user_name" name="name" class="form-control" placeholder="Enter full name" value="{{ old('table') === 'add_user' ? old('name') : '' }}" required="">
                     </div>
 
                     <div class="form-group">
                         <label for="new_user_email" class="col-form-label">Email Address <small class="text-muted">(optional)</small></label>
-                        <input type="email" id="new_user_email" name="email" class="form-control" placeholder="email@example.com (optional)">
+                        <input type="email" id="new_user_email" name="email" class="form-control" placeholder="email@example.com (optional)" value="{{ old('table') === 'add_user' ? old('email') : '' }}">
                     </div>
 
                     <div class="form-group">
@@ -1488,16 +1489,16 @@ body:not(.dark-mode) .billing-card-header {
                                class="form-control phone-validation"
                                pattern="^[\+]?[(]?[0-9]{1,4}[)]?[-\s\.]?[(]?[0-9]{1,4}[)]?[-\s\.]?[0-9]{1,9}$"
                                title="Phone format: +1234567890 or (123) 456-7890"
-                               placeholder="+255XXXXXXXXX" required="">
+                               placeholder="+255XXXXXXXXX" value="{{ old('table') === 'add_user' ? old('phone') : '' }}" required="">
                         <small class="text-muted">The member logs in with this number and a one-time WhatsApp code. An invitation is sent here.</small>
                     </div>
 
                     <div class="form-group">
                         <label for="new_user_role" class="col-form-label">Role <span class="text-danger">*</span></label>
                         <select id="new_user_role" name="role" class="form-control" required="">
-                            <option value="member" selected>Member — day-to-day access</option>
-                            <option value="manager">Manager — manage team &amp; campaigns</option>
-                            <option value="admin">Admin — full account access</option>
+                            <option value="member" {{ in_array(old('table') === 'add_user' ? old('role') : null, ['manager', 'admin'], true) ? '' : 'selected' }}>Member — day-to-day access</option>
+                            <option value="manager" {{ old('table') === 'add_user' && old('role') === 'manager' ? 'selected' : '' }}>Manager — manage team &amp; campaigns</option>
+                            <option value="admin" {{ old('table') === 'add_user' && old('role') === 'admin' ? 'selected' : '' }}>Admin — full account access</option>
                         </select>
                     </div>
                 </div>
@@ -1518,6 +1519,10 @@ body:not(.dark-mode) .billing-card-header {
 <script src="../assets/pages/jquery.sweet-alert.init.js"></script>-->
 
 <script type="text/javascript">
+    @if(old('table') === 'add_user' && (session('error') || (isset($errors) && $errors->any())))
+    window.addEventListener('load', function () { $('#addUserModal').modal('show'); });
+    @endif
+
     function editGuest(a) {
         $('#edit_guest_name').val($('#category' + a).text());
         $('#edit_id').val(a);
