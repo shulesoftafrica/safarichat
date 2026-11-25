@@ -210,6 +210,11 @@ Route::middleware(['auth', 'whatsapp.setup'])->group(function () {
     Route::get('/engagements/{contact}/thread', [App\Http\Controllers\EngagementController::class, 'thread'])->name('engagements.thread');
     Route::post('/engagements/{contact}/take-over', [App\Http\Controllers\EngagementController::class, 'takeOver'])->name('engagements.takeOver');
 
+    // Owner Sales Intelligence report
+    Route::get('/reports', [App\Http\Controllers\ReportController::class, 'index'])->name('reports.index');
+    Route::get('/reports/drilldown', [App\Http\Controllers\ReportController::class, 'drilldown'])->name('reports.drilldown');
+    Route::get('/reports/export', [App\Http\Controllers\ReportController::class, 'export'])->name('reports.export');
+
     Route::post('/guest/log-activity', [App\Http\Controllers\Guest::class, 'logActivity'])->name('guest.logActivity');
     Route::get('/guest/activities/{guest}', [App\Http\Controllers\Guest::class, 'getActivities'])->name('guest.activities');
     Route::get('/guest/handoff-dashboard', [App\Http\Controllers\Guest::class, 'getHandoffDashboard'])->name('guest.handoffDashboard');

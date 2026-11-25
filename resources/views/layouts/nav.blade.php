@@ -353,7 +353,7 @@ left: auto !important;
                             </a>
                         </li> -->
                         <li class="nav-item">
-                            <a class="nav-link" href="<?= url('message/report') ?>">
+                            <a class="nav-link" href="<?= url('reports') ?>">
                                 <i class="fas fa-chart-bar align-middle mr-2" title="Reports"></i>{{ __('navigation.reports') }}
                             </a>
                         </li>
