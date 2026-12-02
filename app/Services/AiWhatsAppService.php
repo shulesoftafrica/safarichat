@@ -462,7 +462,7 @@ class AiWhatsAppService
     /**
      * Get conversation history for context
      */
-    private function getConversationHistory(Lead $lead, int $limit = 12): array
+    public function getConversationHistory(Lead $lead, int $limit = 12): array
     {
         // Every lead of the same person (same business, same last 9 digits): older contact records of the same number
         // hold the follow-up we sent and the earlier chat.

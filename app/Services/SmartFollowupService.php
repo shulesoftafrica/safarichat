@@ -60,34 +60,11 @@ class SmartFollowupService
             // avoids fetching leads that will always be skipped and never updated.
             // 1) Everyone who passes the basic rules (the DO_NOT_CONTACT "do not engage" status, closed/lost/converted/
             //    churned/handed-off leads, opted-out and handed-off contacts are left out here).
-            $candidates = Lead::whereNotIn('status', \App\Services\FollowupPriorityService::EXCLUDED_STATUSES)
-                                    ->where(function ($query) {
-                                        $query->whereNull('is_churned')->orWhere('is_churned', false);
-                                    })
-                                    ->whereDoesntHave('contact', function ($query) {
-                                        $query->where('opt_out_status', true)->orWhere('handoff_status', 'handed_off');
-                                    })
-                                    ->whereHas('aiSalesAgent', function($query) {
-                                        $query->where('auto_followup', true);
-                                    })
-                                    ->where(function($query) {
-                                        $query->whereNull('last_interaction_at')
-                                              ->orWhere('last_interaction_at', '<', now()->subDays(3));
-                                    })
-                                    ->where(function($query) {
-                                        // Either never sent followup OR last followup > 7 days ago
-                                        $query->whereNull('follow_up_sent_at')
-                                              ->orWhere('follow_up_sent_at', '<', now()->subDays(7));
-                                    })
-                                    // ANTI-SPAM: only follow up leads that have replied to us at
-                                    // least once. Silent contacts are never messaged again.
-                                    ->when(config('outreach.reply_required', true), function($query) {
-                                        $query->whereNotNull('last_reply_at');
-                                    })
-                                    ->when(!empty($cappedUserIds), function($query) use ($cappedUserIds) {
-                                        $query->whereNotIn('user_id', $cappedUserIds);
-                                    })
-                                    ->get(['id', 'user_id', 'status', 'lead_score', 'last_reply_at', 'business_contact_id']);
+            $candidates = $this->candidateLeads($cappedUserIds);
+
+            // A lead we could not write a worthwhile message for is held back for a few hours (see below); leave it out here
+            // so it does not take a place among the 20 of every run while it waits.
+            $candidates = $candidates->reject(fn ($l) => Cache::has("smart_followup_held_{$l->id}"))->values();
 
             // 2) Rank them: highest effective lead score first (stored score, AI probability, pipeline status and buying
             //    intent in the customer's own words), recent replies preferred, old contacts only when interest is high.
@@ -169,8 +146,35 @@ class SmartFollowupService
                     // (null when the feature is off — legacy template ladder is used).
                     $offer = app(\App\Services\Sales\NextBestOfferService::class)->resolveForLead($lead);
 
-                    // Generate personalized followup message
-                    $followupMessage = $this->generatePersonalizedFollowup($lead, $offer);
+                    // Write the follow-up FROM THE CONVERSATION. The canned paragraphs below are only for a contact who never
+                    // wrote to us (nothing to continue). When the model cannot write something worth sending, or could only
+                    // repeat what we already said, the lead is held back for a few hours instead of getting a canned message.
+                    $writer = app(\App\Services\FollowupMessageWriter::class);
+                    $written = $writer->write($lead, $offer, (int) ($rankInfo[$lead->id]['unanswered'] ?? 0));
+                    $messageSource = 'ai';
+
+                    if ($written['status'] === \App\Services\FollowupMessageWriter::OK) {
+                        $followupMessage = $written['text'];
+                    } elseif ($written['status'] === \App\Services\FollowupMessageWriter::NO_HISTORY) {
+                        $followupMessage = $this->generatePersonalizedFollowup($lead, $offer);
+                        $followupMessage = $followupMessage ? \App\Services\FollowupMessageWriter::cleanGreeting($followupMessage) : null;
+                        $messageSource = 'first_contact_template';
+
+                        // Even the canned wording is never sent twice to the same person.
+                        if ($followupMessage && \App\Services\FollowupMessageWriter::repeats($followupMessage, $written['previous'])) {
+                            $written = ['status' => \App\Services\FollowupMessageWriter::DUPLICATE, 'detail' => 'canned wording would repeat'] + $written;
+                            $followupMessage = null;
+                        }
+                    } else {
+                        $followupMessage = null;
+                    }
+
+                    if (!$followupMessage && in_array($written['status'], [\App\Services\FollowupMessageWriter::UNAVAILABLE, \App\Services\FollowupMessageWriter::DUPLICATE], true)) {
+                        $this->selectionLog()->info('held back', ['id' => $lead->id, 'why' => $written['status'], 'detail' => $written['detail'] ?? null]);
+                        Cache::put("smart_followup_held_{$lead->id}", true, now()->addHours(6));
+                        $skipCount++;
+                        continue;
+                    }
 
                     if (!$followupMessage) {
                         // Stamp follow_up_sent_at so this lead exits the 7-day window and
@@ -197,7 +201,7 @@ class SmartFollowupService
                     }
 
                     // Audit trail: why this lead was chosen now.
-                    $this->selectionLog()->info('selected', ($rankInfo[$lead->id] ?? ['id' => $lead->id]) + ['agent_id' => $lead->ai_sales_agent_id]);
+                    $this->selectionLog()->info('selected', ($rankInfo[$lead->id] ?? ['id' => $lead->id]) + ['agent_id' => $lead->ai_sales_agent_id, 'message_source' => $messageSource]);
 
                     // Send the followup
                     $sent = $this->sendSmartFollowup($lead, $followupMessage);
@@ -236,6 +240,82 @@ class SmartFollowupService
         } catch (\Exception $e) {
             Log::error('Smart followup processing failed: ' . $e->getMessage());
         }
+    }
+
+    /**
+     * Leads that pass the basic follow-up rules (before ranking). Shared by the real run and the dry-run preview so the
+     * preview can never drift from what is really sent.
+     *
+     * @param  array<int,int>  $cappedUserIds  accounts that already used today's allowance
+     */
+    public function candidateLeads(array $cappedUserIds = [])
+    {
+        return Lead::whereNotIn('status', \App\Services\FollowupPriorityService::EXCLUDED_STATUSES)
+            ->where(function ($query) {
+                $query->whereNull('is_churned')->orWhere('is_churned', false);
+            })
+            ->whereDoesntHave('contact', function ($query) {
+                $query->where('opt_out_status', true)->orWhere('handoff_status', 'handed_off');
+            })
+            ->whereHas('aiSalesAgent', function ($query) {
+                $query->where('auto_followup', true);
+            })
+            ->where(function ($query) {
+                $query->whereNull('last_interaction_at')
+                      ->orWhere('last_interaction_at', '<', now()->subDays(3));
+            })
+            ->where(function ($query) {
+                // Either never sent followup OR last followup > 7 days ago
+                $query->whereNull('follow_up_sent_at')
+                      ->orWhere('follow_up_sent_at', '<', now()->subDays(7));
+            })
+            // ANTI-SPAM: only follow up leads that have replied to us at
+            // least once. Silent contacts are never messaged again.
+            ->when(config('outreach.reply_required', true), function ($query) {
+                $query->whereNotNull('last_reply_at');
+            })
+            ->when(!empty($cappedUserIds), function ($query) use ($cappedUserIds) {
+                $query->whereNotIn('user_id', $cappedUserIds);
+            })
+            ->get(['id', 'user_id', 'status', 'lead_score', 'last_reply_at', 'business_contact_id']);
+    }
+
+    /**
+     * What the next follow-ups WOULD be, without sending, stamping or recording anything. For `followup:preview`.
+     *
+     * @return array<int, array{lead:Lead, rank:array, status:string, text:?string, detail:?string}>
+     */
+    public function preview(int $limit = 10, ?int $onlyLeadId = null): array
+    {
+        $candidates = $this->candidateLeads()->reject(fn ($l) => Cache::has("smart_followup_held_{$l->id}"))->values();
+        $ranking = app(\App\Services\FollowupPriorityService::class)->rank($candidates);
+        $ranked = collect($ranking['ranked']);
+
+        if ($onlyLeadId) {
+            $ranked = $ranked->where('id', $onlyLeadId)->values();
+        }
+
+        $rows = [];
+        foreach ($ranked->take($limit) as $rank) {
+            $lead = Lead::with(['contact', 'aiSalesAgent'])->find($rank['id']);
+            if (!$lead) {
+                continue;
+            }
+
+            $written = app(\App\Services\FollowupMessageWriter::class)->write($lead, null, (int) ($rank['unanswered'] ?? 0));
+            $text = $written['text'];
+            $status = $written['status'];
+
+            if ($status === \App\Services\FollowupMessageWriter::NO_HISTORY) {
+                $text = $this->generatePersonalizedFollowup($lead, null);
+                $text = $text ? \App\Services\FollowupMessageWriter::cleanGreeting($text) : null;
+                $status = 'first_contact_template';
+            }
+
+            $rows[] = ['lead' => $lead, 'rank' => $rank, 'status' => $status, 'text' => $text, 'detail' => $written['detail']];
+        }
+
+        return $rows;
     }
 
     /** Dedicated daily log (90 days) explaining every follow-up selection: storage/logs/smart-followup-selection-YYYY-MM-DD.log */

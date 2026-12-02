@@ -32,4 +32,13 @@ return [
     // effective lead score reaches smart_followup_old_min_score (asked for a demo / was close to buying and went quiet).
     'smart_followup_freshness_days' => (int) env('AI_FOLLOWUP_FRESHNESS_DAYS', 30),
     'smart_followup_old_min_score' => (int) env('AI_FOLLOWUP_OLD_MIN_SCORE', 60),
+
+    // Nudges that got no answer. A lead we have already followed up this many times since it last wrote to us is left
+    // alone until it writes again; after smart_followup_resume_after_days one gentle check-in is allowed, then it is
+    // quiet again. Without this the same few hundred leads were re-sent every week for ever and used up the daily cap,
+    // so people who really replied waited weeks. Each unanswered nudge also lowers a lead's rank by
+    // smart_followup_unanswered_penalty points. Env: AI_FOLLOWUP_MAX_UNANSWERED / _RESUME_AFTER_DAYS / _UNANSWERED_PENALTY.
+    'smart_followup_max_unanswered' => (int) env('AI_FOLLOWUP_MAX_UNANSWERED', 2),
+    'smart_followup_resume_after_days' => (int) env('AI_FOLLOWUP_RESUME_AFTER_DAYS', 45),
+    'smart_followup_unanswered_penalty' => (int) env('AI_FOLLOWUP_UNANSWERED_PENALTY', 15),
 ];

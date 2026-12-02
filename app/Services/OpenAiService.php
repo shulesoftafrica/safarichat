@@ -1772,6 +1772,34 @@ class OpenAiService
     }
 
     /**
+     * One plain completion for a message we write on our own initiative (a follow-up), with the caller's own system prompt.
+     * Uses the same OpenAI-then-Gemini fallback as every other call. Returns null when nothing usable came back, so the
+     * caller can decide what to do instead of sending a placeholder.
+     */
+    public function writeFollowup(string $system, string $user): ?string
+    {
+        try {
+            $response = $this->chatCreate([
+                'model' => $this->defaultModel,
+                'messages' => [
+                    ['role' => 'system', 'content' => $system],
+                    ['role' => 'user', 'content' => $this->sanitizeText($user)],
+                ],
+                'max_tokens' => 220,
+                'temperature' => 0.7,
+            ]);
+
+            $text = trim((string) ($response->choices[0]->message->content ?? ''));
+
+            return $text !== '' ? $text : null;
+        } catch (\Throwable $e) {
+            Log::warning('Follow-up writing failed: ' . $e->getMessage());
+
+            return null;
+        }
+    }
+
+    /**
      * Generate AI-powered context summary for CRM migration
      */
     public function generateContextSummary(string $prompt): array

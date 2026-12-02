@@ -70,7 +70,13 @@ class FollowupPriorityService
         $freshDays = (int) config('outreach.smart_followup_freshness_days', 30);
         $oldMin = (int) config('outreach.smart_followup_old_min_score', 60);
 
-        $signals = $this->messageSignals($leads->pluck('id')->all());
+        $maxUnanswered = (int) config('outreach.smart_followup_max_unanswered', 2);
+        $resumeDays = (int) config('outreach.smart_followup_resume_after_days', 45);
+        $penalty = (int) config('outreach.smart_followup_unanswered_penalty', 15);
+
+        $ids = $leads->pluck('id')->all();
+        $signals = $this->messageSignals($ids);
+        $unansweredByLead = $this->unansweredFollowups($ids);
         $ranked = [];
         $skipped = [];
 
@@ -79,6 +85,16 @@ class FollowupPriorityService
 
             if ($sig['stop']) {
                 $skipped[$lead->id] = 'contact asked us to stop / not interested (own words)';
+                continue;
+            }
+
+            // Nudges we sent since this lead last wrote to us, and nobody answered.
+            $unanswered = $unansweredByLead[$lead->id]['n'] ?? 0;
+            $lastNudgeAt = $unansweredByLead[$lead->id]['last'] ?? null;
+            $sinceNudge = $lastNudgeAt ? (int) \Carbon\Carbon::parse($lastNudgeAt)->diffInDays(now()) : null;
+
+            if ($maxUnanswered > 0 && $unanswered >= $maxUnanswered && ($sinceNudge === null || $sinceNudge < $resumeDays)) {
+                $skipped[$lead->id] = "already followed up {$unanswered} times with no reply; waiting for them to write (one check-in after {$resumeDays} days)";
                 continue;
             }
 
@@ -115,6 +131,12 @@ class FollowupPriorityService
                 $reasons['recency'] = '+5 (replied within ' . $freshDays . ' days)';
             }
 
+            // Each nudge nobody answered lowers the rank, so people who never answer stop crowding out people who do.
+            if ($unanswered > 0 && $penalty > 0) {
+                $score = max(0, $score - $unanswered * $penalty);
+                $reasons['unanswered_followups'] = "{$unanswered} (-" . ($unanswered * $penalty) . ')';
+            }
+
             $fresh = $days !== null && $days <= $freshDays;
             if (!$fresh && $score < $oldMin) {
                 $skipped[$lead->id] = "last reply {$days} days ago and score {$score} is below {$oldMin} (old contacts need high interest)";
@@ -128,6 +150,7 @@ class FollowupPriorityService
                 'status' => $lead->status,
                 'last_reply_days' => $days,
                 'fresh' => $fresh,
+                'unanswered' => $unanswered,
                 'reasons' => $reasons,
             ];
         }
@@ -178,6 +201,51 @@ class FollowupPriorityService
         );
 
         return array_map(fn ($r) => (int) $r->id, $rows);
+    }
+
+    /**
+     * For each lead: how many messages WE started (follow-ups, outreach, campaigns written by the AI) since the lead last
+     * wrote to us, and when the latest was. A normal AI reply sits in the same row as the customer message it answers
+     * (ai_response), and a person typing is 'user_manual', so neither counts: only AI-initiated nudges do.
+     *
+     * @param  array<int,int>  $leadIds
+     * @return array<int, array{n:int, last:string}>
+     */
+    private function unansweredFollowups(array $leadIds): array
+    {
+        if (!$leadIds) {
+            return [];
+        }
+
+        $set = '{' . implode(',', array_map('intval', $leadIds)) . '}';
+
+        $rows = DB::select(
+            "with lc as (
+                select lead_id, max(created_at) as last_customer_at
+                from conversations
+                where lead_id = any(?::bigint[])
+                  and ((customer_message is not null and customer_message <> '') or sender_type = 'customer')
+                group by lead_id
+             )
+             select c.lead_id, count(*) as n, max(c.created_at) as last_nudge_at
+             from conversations c
+             left join lc on lc.lead_id = c.lead_id
+             where c.lead_id = any(?::bigint[])
+               and (c.customer_message is null or c.customer_message = '')
+               and (c.ai_response is null or c.ai_response = '')
+               and c.message_content is not null and c.message_content <> ''
+               and c.sender_type in ('ai_agent', 'ai_agent_followup')
+               and (lc.last_customer_at is null or c.created_at > lc.last_customer_at)
+             group by c.lead_id",
+            [$set, $set]
+        );
+
+        $out = [];
+        foreach ($rows as $r) {
+            $out[(int) $r->lead_id] = ['n' => (int) $r->n, 'last' => (string) $r->last_nudge_at];
+        }
+
+        return $out;
     }
 
     /** One query for all candidate leads: which intent / stop words appear in what the customer wrote. */
